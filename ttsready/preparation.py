@@ -270,6 +270,123 @@ def _source_output_map(backend: object) -> SourceOutputMap:
         raise MappingError(f"spokenform result exposes a malformed offset_map: {exc}") from exc
 
 
+def _verify_source_output_map(
+    unit: TextUnit,
+    replacements: tuple[tuple[Any, ...], ...],
+    source_map: SourceOutputMap,
+) -> None:
+    source_cursor = 0
+    output_cursor = 0
+    previous_edit = False
+    deleted_output_boundaries: set[int] = set()
+
+    def require_boundary(
+        actual_left: int,
+        actual_right: int,
+        expected_left: int,
+        expected_right: int,
+        direction: str,
+        position: int,
+    ) -> None:
+        if actual_left != expected_left or actual_right != expected_right:
+            raise MappingError(
+                f"spokenform offset_map disagrees with reported replacements at "
+                f"{direction} boundary {position}"
+            )
+
+    for start, end, _source, replacement, _item in replacements:
+        output_start = output_cursor + (start - source_cursor)
+        output_end = output_start + len(replacement)
+
+        for position in range(source_cursor, start):
+            expected = output_cursor + (position - source_cursor)
+            require_boundary(
+                source_map.source_left[position],
+                source_map.source_right[position],
+                expected,
+                expected,
+                "source",
+                position,
+            )
+        if not previous_edit or start > source_cursor:
+            require_boundary(
+                source_map.source_left[start],
+                source_map.source_right[start],
+                output_start,
+                output_end,
+                "source",
+                start,
+            )
+        require_boundary(
+            source_map.source_left[end],
+            source_map.source_right[end],
+            output_end,
+            output_end,
+            "source",
+            end,
+        )
+
+        for position in range(output_cursor, output_start):
+            if position in deleted_output_boundaries:
+                continue
+            expected = source_cursor + (position - output_cursor)
+            require_boundary(
+                source_map.output_left[position],
+                source_map.output_right[position],
+                expected,
+                expected,
+                "output",
+                position,
+            )
+        if output_end > output_start:
+            if not previous_edit or output_start > output_cursor:
+                require_boundary(
+                    source_map.output_left[output_start],
+                    source_map.output_right[output_start],
+                    start,
+                    end,
+                    "output",
+                    output_start,
+                )
+            require_boundary(
+                source_map.output_left[output_end],
+                source_map.output_right[output_end],
+                end,
+                end,
+                "output",
+                output_end,
+            )
+        else:
+            deleted_output_boundaries.add(output_start)
+
+        source_cursor = end
+        output_cursor = output_end
+        previous_edit = True
+
+    for position in range(source_cursor, len(unit.text) + 1):
+        expected = output_cursor + (position - source_cursor)
+        require_boundary(
+            source_map.source_left[position],
+            source_map.source_right[position],
+            expected,
+            expected,
+            "source",
+            position,
+        )
+    for position in range(output_cursor, source_map.output_length + 1):
+        if position in deleted_output_boundaries:
+            continue
+        expected = source_cursor + (position - output_cursor)
+        require_boundary(
+            source_map.output_left[position],
+            source_map.output_right[position],
+            expected,
+            expected,
+            "output",
+            position,
+        )
+
+
 def _prepare_backend(
     unit: TextUnit,
     profile: PreparationProfile,
@@ -300,6 +417,7 @@ def _prepare_backend(
     source_map = _source_output_map(backend)
     if source_map.source_length != len(unit.text) or source_map.output_length != len(spoken_text):
         raise MappingError("spokenform offset_map lengths do not match source and spoken text")
+    _verify_source_output_map(unit, replacements, source_map)
 
     issues = tuple(
         PreparationIssue(
@@ -747,10 +865,13 @@ def prepare_text(
         metadata=metadata or {},
         linguistic_tokens=tuple(linguistic_tokens),
     )
+    effective_profile = PreparationProfile() if profile is None else profile
+    if not isinstance(effective_profile, PreparationProfile):
+        raise PreparationError("profile must be a PreparationProfile")
     return _prepare_unit(
         unit,
         tuple(overrides),
-        profile or PreparationProfile(),
+        effective_profile,
         strict=strict,
     )
 
@@ -868,7 +989,7 @@ def prepare_units(
     override_list = tuple(overrides)
     if any(not isinstance(item, SpeechOverride) for item in override_list):
         raise PreparationError("overrides must contain only SpeechOverride values")
-    effective_profile = profile or PreparationProfile()
+    effective_profile = PreparationProfile() if profile is None else profile
     if not isinstance(effective_profile, PreparationProfile):
         raise PreparationError("profile must be a PreparationProfile")
 

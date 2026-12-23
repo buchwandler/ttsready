@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 import spokenform
 from spokenform import TokenAnnotation
-from spokenform.mapping import OffsetMap
+from spokenform.mapping import OffsetMap, Replacement
 
 from ttsready import prepare_run
 from ttsready.errors import InvalidUnitError, MappingError, PreparationError
@@ -309,7 +309,7 @@ def test_prepare_run_keeps_missing_backend_change_language_as_none(monkeypatch):
         spoken_text="y",
         source_replacements=(replacement,),
         warnings=(),
-        offset_map=OffsetMap.identity(1),
+        offset_map=OffsetMap.from_replacements(1, (Replacement(0, 1, "y"),)),
     )
     monkeypatch.setattr("ttsready.preparation.spokenform.prepare_language", lambda *a, **k: backend)
 
@@ -353,7 +353,13 @@ def test_prepare_run_preserves_distinct_change_languages_across_runs(monkeypatch
             spoken_text=spoken_text,
             source_replacements=replacements,
             warnings=(),
-            offset_map=OffsetMap.identity(len(text)),
+            offset_map=OffsetMap.from_replacements(
+                len(text),
+                tuple(
+                    Replacement(item.source_start, item.source_end, item.replacement)
+                    for item in replacements
+                ),
+            ),
         )
 
     monkeypatch.setattr("ttsready.preparation.spokenform.prepare_language", backend)

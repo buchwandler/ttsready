@@ -55,3 +55,79 @@ jobs:
         python -m pip install -e ".[dev]"
     - name: Type check package and examples
       run: python -m mypy ttsready examples
+
+
+  dependency-compatibility:
+    name: Python 3.10 (${{ matrix.runtime }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [minimum, latest-compatible]
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.10"
+    - name: Install minimum supported runtime dependencies
+      if: matrix.runtime == 'minimum'
+      run: |
+        python -m pip install "spokenform==0.4.7" "phrasplit==0.3.9"
+        python -m pip install -e ".[dev]"
+    - name: Install latest compatible runtime dependencies
+      if: matrix.runtime == 'latest-compatible'
+      run: |
+        python -m pip install -e ".[dev]"
+        python -m pip install --upgrade "spokenform>=0.4.7,<0.5" "phrasplit>=0.3.9,<1"
+    - name: Report resolved runtime dependencies and check environment
+      run: |
+        python -c "from importlib.metadata import version; print('spokenform', version('spokenform')); print('phrasplit', version('phrasplit'))"
+        python -m pip check
+    - name: Run full test suite
+      run: python -m pytest
+    - name: Build wheel
+      run: python -m build --wheel --outdir "$RUNNER_TEMP/ttsready-wheel"
+    - name: Smoke-test wheel outside checkout
+      run: |
+        python -m venv "$RUNNER_TEMP/ttsready-wheel-smoke"
+        "$RUNNER_TEMP/ttsready-wheel-smoke/bin/python" -m pip install "$RUNNER_TEMP"/ttsready-wheel/*.whl
+        "$RUNNER_TEMP/ttsready-wheel-smoke/bin/python" -m pip check
+        cd "$RUNNER_TEMP"
+        "$RUNNER_TEMP/ttsready-wheel-smoke/bin/python" - <<'PY'
+        import os
+        from importlib.metadata import version
+
+        import ttsready
+
+        installed = version("ttsready")
+        assert ttsready.__version__ == installed, (ttsready.__version__, installed)
+        assert ttsready.prepare_text("Please show ID.", language="en-US").spoken_text == "Please show I D."
+        release_tag = os.environ.get("RELEASE_TAG")
+        if release_tag:
+            expected = release_tag.removeprefix("v")
+            assert installed == expected, (installed, expected)
+        print("ttsready", installed)
+        PY
+
+  lexical-extra:
+    name: Python 3.13 (lexical extra)
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.13"
+    - name: Install lexical extra and development dependencies
+      run: python -m pip install -e ".[dev,lexical]"
+    - name: Report resolved runtime dependencies
+      run: |
+        python -c "from importlib.metadata import version; print('spokenform', version('spokenform')); print('phrasplit', version('phrasplit')); print('lexhint', version('lexhint'))"
+        python -m pip check
+    - name: Run full test suite with lexical extra installed
+      run: python -m pytest
