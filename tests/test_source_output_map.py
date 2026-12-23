@@ -239,3 +239,22 @@ def test_concatenate_maps_replacement_at_a_run_end_and_run_start():
     assert starting_join.source_to_output(source_join, bias="left") == output_join
     assert starting_join.output_to_source(output_join, bias="right") == source_join
     assert starting_join.output_to_source(output_join, bias="left") == source_join
+
+
+def test_id_expansion_source_output_map_covers_the_spoken_initialism():
+    from ttsready import prepare_run
+
+    text = "Please show me your ID."
+    prepared = prepare_run(text, language="en-US")
+    source_start = text.index("ID")
+    output_start, output_end = prepared.source_map.map_source_span(
+        source_start,
+        source_start + 2,
+    )
+
+    assert prepared.spoken_text == "Please show me your I D."
+    assert prepared.spoken_text[output_start:output_end] == "I D"
+    assert prepared.source_map.map_output_span(
+        output_start,
+        output_end,
+    ) == (source_start, source_start + 2)

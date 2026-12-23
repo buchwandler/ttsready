@@ -10,8 +10,15 @@ from ttsready.errors import (
     OverrideConflictError,
     PreparationError,
 )
-from ttsready.models import LinguisticToken, OverrideScope, ProtectedSpan, SpeechOverride
-from ttsready.preparation import apply_changes, prepare_text
+from ttsready.models import (
+    LinguisticToken,
+    OverrideScope,
+    PreparationProfile,
+    ProtectedSpan,
+    SpeechOverride,
+    TextUnit,
+)
+from ttsready.preparation import apply_changes, prepare_run, prepare_text, prepare_units
 
 
 def _assert_exact_mapping(prepared):
@@ -194,3 +201,132 @@ def test_prepare_text_accepts_and_forwards_linguistic_tokens(monkeypatch):
     assert len(observed["annotations"]) == 1
     assert isinstance(observed["annotations"][0], TokenAnnotation)
     assert observed["annotations"][0].pos == "NOUN"
+
+
+def _prepare_id_through_all_apis(text, *, linguistic_tokens=(), protected_spans=()):
+    profile = PreparationProfile()
+    prepared_text = prepare_text(
+        text,
+        language="en-US",
+        profile=profile,
+        linguistic_tokens=linguistic_tokens,
+        protected_spans=protected_spans,
+    )
+    prepared_run = prepare_run(
+        text,
+        language="en-US",
+        profile=profile,
+        linguistic_tokens=linguistic_tokens,
+        protected_spans=protected_spans,
+    )
+    prepared_units = prepare_units(
+        (
+            TextUnit(
+                "id-parity",
+                text,
+                "en-US",
+                linguistic_tokens=linguistic_tokens,
+                protected_spans=protected_spans,
+            ),
+        ),
+        profile=profile,
+    )
+    return prepared_text, prepared_run, prepared_units.units[0]
+
+
+@pytest.mark.parametrize(
+    ("pos", "tag"),
+    ((None, None), ("NOUN", "NN"), ("PROPN", "NNP")),
+)
+def test_id_pronunciation_matches_across_preparation_apis(pos, tag):
+    text = (
+        "Please show me your ID. Bring your I.D. card. The IDs are valid. "
+        "The ID’s owner left. The ID's owner left. The id and ego. The ID123 remains."
+    )
+    linguistic_tokens = ()
+    if pos is not None:
+        start = text.index("ID.")
+        linguistic_tokens = (
+            LinguisticToken(start, start + 2, text="ID", pos=pos, tag=tag, lemma="id"),
+        )
+
+    prepared = _prepare_id_through_all_apis(text, linguistic_tokens=linguistic_tokens)
+    expected = (
+        "Please show me your I D. Bring your I D card. The I Ds are valid. "
+        "The I D’s owner left. The I D's owner left. The id and ego. The ID123 remains."
+    )
+    assert [item.spoken_text for item in prepared] == [expected] * 3
+
+    signatures = []
+    for item in prepared:
+        _assert_exact_mapping(item)
+        id_change = next(change for change in item.changes if change.source == "ID")
+        assert id_change.replacement == "I D"
+        assert id_change.rule == "abbr:I.D."
+        assert id_change.provenance["origin"] == "spokenform"
+        assert id_change.provenance["language"] == "en-US"
+        signatures.append(
+            tuple(
+                (
+                    change.source_start,
+                    change.source_end,
+                    change.source,
+                    change.replacement,
+                    change.rule,
+                )
+                for change in item.changes
+            )
+        )
+    assert signatures[0] == signatures[1] == signatures[2]
+
+    second_pass = _prepare_id_through_all_apis(prepared[0].spoken_text)
+    assert [item.spoken_text for item in second_pass] == [expected] * 3
+
+
+def test_id_pronunciation_preserves_protected_spans_and_existing_boundaries():
+    protected_text = "Show ID but keep ID."
+    protected_start = protected_text.rindex("ID")
+    protected = (ProtectedSpan(protected_start, protected_start + 2),)
+    protected_results = _prepare_id_through_all_apis(
+        protected_text,
+        protected_spans=protected,
+    )
+    assert [item.spoken_text for item in protected_results] == ["Show I D but keep ID."] * 3
+    for item in protected_results:
+        _assert_exact_mapping(item)
+
+    boundary_results = _prepare_id_through_all_apis("id, ID123, NASA WORLD, and B-E.")
+    assert boundary_results[0].spoken_text == boundary_results[1].spoken_text
+    assert boundary_results[1].spoken_text == boundary_results[2].spoken_text
+    assert "id" in boundary_results[0].spoken_text
+    assert "ID123" in boundary_results[0].spoken_text
+    assert "NASA WORLD" in boundary_results[0].spoken_text
+    for item in boundary_results:
+        _assert_exact_mapping(item)
+
+
+def test_supported_explicit_id_and_art_overrides_remain_provider_neutral():
+    text = "ID and ART."
+    overrides = (
+        SpeechOverride("ID", "I D"),
+        SpeechOverride("ART", "art"),
+    )
+    profile = PreparationProfile()
+    prepared_text = prepare_text(
+        text,
+        language="en-US",
+        profile=profile,
+        overrides=overrides,
+    )
+    prepared_units = prepare_units(
+        (TextUnit("override-parity", text, "en-US"),),
+        profile=profile,
+        overrides=overrides,
+    ).units[0]
+
+    for item in (prepared_text, prepared_units):
+        assert item.spoken_text == "I D and art."
+        assert {change.source for change in item.changes} == {"ID", "ART"}
+        assert all(change.kind == "override" for change in item.changes)
+        assert all(change.provenance["origin"] == "override" for change in item.changes)
+        _assert_exact_mapping(item)
